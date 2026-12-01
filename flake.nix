@@ -20,8 +20,9 @@
           basePackage = if pkgs.stdenv.hostPlatform.isLinux
             then pkgs.schildi-revenge.override { gradle_9 = linuxGradle; }
             else pkgs.schildi-revenge;
+          # Path literals give each Cargo.lock its own Nix store input.
           rtcCargoDeps = pkgs.rustPlatform.importCargoLock {
-            lockFile = self + "/matrix-rust-rtc/Cargo.lock";
+            lockFile = ./matrix-rust-rtc/Cargo.lock;
             allowBuiltinFetchGit = true;
           };
           sourcePackage = basePackage.overrideAttrs (finalAttrs: old: {
@@ -33,7 +34,7 @@
               # Crate checksums come from the lock itself, so an SDK lock bump
               # needs no hand-maintained vendor hash. Git sources are pinned
               # by the revision recorded in the lock.
-              lockFile = self + "/matrix-rust-sdk/Cargo.lock";
+              lockFile = ./matrix-rust-sdk/Cargo.lock;
               allowBuiltinFetchGit = true;
             };
             postPatch = (old.postPatch or "") + ''
