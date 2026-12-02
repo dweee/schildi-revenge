@@ -36,6 +36,7 @@ import chat.schildi.revenge.model.spaces.SpaceListDataSource
 import chat.schildi.revenge.model.spaces.filterByVisible
 import chat.schildi.revenge.model.spaces.filterHierarchical
 import chat.schildi.revenge.model.spaces.findInHierarchy
+import chat.schildi.revenge.model.spaces.mergeSpaceHierarchy
 import chat.schildi.revenge.model.spaces.resolveSelection
 import chat.schildi.revenge.store.AppStateStore
 import chat.schildi.revenge.store.PersistentInboxState
@@ -156,6 +157,8 @@ class InboxViewModel(
     private val sessionIdComparatorFlow: Flow<Comparator<SessionId>> = UiState.sessionIdComparator,
     private val appStateStore: AppStateStore = UiState.appStateStore,
     private val seenInvitesStore: SeenInvitesStore = UiState.appStateStore,
+    // null will kick an async read if necessary, non-null just uses the cached value
+    private val initialInboxState: PersistentInboxState? = appStateStore.config.value?.let { it.lastInboxState ?: PersistentInboxState() },
 ) : ViewModel(), SearchProvider, KeyboardActionProvider<Action.Inbox>, TitleProvider {
     private val log = Logger.withTag("Inbox")
 
@@ -165,7 +168,9 @@ class InboxViewModel(
     // and selected accounts are even shown even if they're otherwise muted.
     // Think of this as a selected=single, hidden=mute from a mixing control table.
     val selectedAccounts = MutableStateFlow(setOf<SessionId>())
-    val hiddenAccounts = MutableStateFlow(setOf<SessionId>())
+    val hiddenAccounts = MutableStateFlow(
+        initialInboxState?.hiddenAccounts?.map(::SessionId).orEmpty().toSet()
+    )
 
     private val settings = combine(
         scPreferencesStore.combinedSettingFlow { lookup ->
@@ -187,7 +192,7 @@ class InboxViewModel(
         InboxSettings(
             scPreferencesStore.getCachedOrDefaultValue(ScPrefs.PSEUDO_SPACE_HIDE_EMPTY_UNREAD),
             scPreferencesStore.getCachedOrDefaultValue(ScPrefs.PSEUDO_SPACE_ALL_ROOMS),
-            emptySet(),
+            hiddenAccounts.value,
             emptySet(),
         )
     )
@@ -209,21 +214,34 @@ class InboxViewModel(
         }
     }.flowOn(Dispatchers.Default)
 
-    private val spacesFilteredByAccount = combine(
+    private val initialSpaces = spaceListDataSource.allSpacesHierarchical.replayCache.lastOrNull()
+        ?.filterByAccounts(hiddenAccounts.value, selectedAccounts.value)
+        ?.mergeSpaceHierarchy(appStateStore.cachedSessionIdComparator())
+
+    private val mergedSpaces = combine(
         spaceListDataSource.allSpacesHierarchical,
         hiddenAccounts,
         selectedAccounts,
-    ) { spaces, hiddenAccounts, selectedAccounts ->
-        spaces.filterHierarchical {
-            val sessionIds = it.sessionIds
-            sessionIds == null ||
-                    selectedAccounts.isEmpty() && !hiddenAccounts.containsAll(sessionIds) ||
-                    sessionIds.any { it in selectedAccounts }
-        }.toImmutableList()
+        sessionIdComparatorFlow,
+    ) { spaces, hidden, selected, comparator ->
+        spaces.filterByAccounts(hidden, selected).mergeSpaceHierarchy(comparator)
     }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Lazily, initialSpaces)
+
+    private fun List<SpaceListDataSource.AbstractSpaceHierarchyItem>.filterByAccounts(
+        hidden: Set<SessionId>,
+        selected: Set<SessionId>,
+    ) = filterHierarchical {
+        val sessionIds = it.sessionIds
+        sessionIds == null || if (selected.isEmpty()) {
+            !hidden.containsAll(sessionIds)
+        } else {
+            sessionIds.any { it in selected }
+        }
+    }
 
     private val spaceAggregationDataSource = SpaceAggregationDataSource(
-        spacesFilteredByAccount,
+        mergedSpaces.filterNotNull(),
         allRooms,
     )
 
@@ -232,20 +250,17 @@ class InboxViewModel(
         hiddenAccounts,
         selectedAccounts,
     ) { spaces, hiddenAccounts, selectedAccounts ->
-        spaces.enrichedSpaces?.filterHierarchical {
-            val sessionIds = it.sessionIds
-            sessionIds == null ||
-                    selectedAccounts.isEmpty() && !hiddenAccounts.containsAll(sessionIds) ||
-                    sessionIds.any { it in selectedAccounts }
-        }?.toImmutableList()
+        spaces.enrichedSpaces?.filterByAccounts(hiddenAccounts, selectedAccounts)?.toImmutableList()
     }.flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Lazily, null)
+        .stateIn(viewModelScope, SharingStarted.Lazily, initialSpaces)
 
-    private val _spaceSelection = MutableStateFlow<ImmutableList<String>>(persistentListOf())
+    private val _spaceSelection = MutableStateFlow<ImmutableList<String>>(
+        initialInboxState?.spaceSelection?.toPersistentList() ?: persistentListOf()
+    )
     val spaceSelection = _spaceSelection.asStateFlow()
 
     val selectedSpace = combine(
-        spaces,
+        mergedSpaces,
         spaceSelection
     ) { spaces, spaceSelection ->
         spaces?.resolveSelection(spaceSelection, followWildcards = true)
@@ -253,7 +268,7 @@ class InboxViewModel(
 
     val showSpaceUi = searchTerm.map {
         it.isNullOrBlank()
-    }.stateIn(viewModelScope, SharingStarted.Lazily, false)
+    }.stateIn(viewModelScope, SharingStarted.Lazily, searchTerm.value.isNullOrBlank())
 
     /**
      * Rooms filtered by search and space selection.
@@ -383,27 +398,29 @@ class InboxViewModel(
     init {
         log.d { "Init" }
         // Restore inbox state
-        viewModelScope.launch {
-            val lastInboxState = appStateStore.config.filterNotNull().first().lastInboxState
-            log.d { "Restoring last inbox state: ${lastInboxState != null}" }
-            if (lastInboxState != null) {
-                if (lastInboxState.hiddenAccounts.isNotEmpty()) {
-                    hiddenAccounts.update {
-                        if (it.isEmpty()) {
-                            lastInboxState.hiddenAccounts.map { SessionId(it) }.toSet()
-                        } else {
-                            log.w { "Race condition restoring hidden accounts from last inbox state" }
-                            it
+        if (initialInboxState == null) {
+            viewModelScope.launch {
+                val lastInboxState = appStateStore.config.filterNotNull().first().lastInboxState
+                log.d { "Restoring last inbox state: ${lastInboxState != null}" }
+                if (lastInboxState != null) {
+                    if (lastInboxState.hiddenAccounts.isNotEmpty()) {
+                        hiddenAccounts.update {
+                            if (it.isEmpty()) {
+                                lastInboxState.hiddenAccounts.map { SessionId(it) }.toSet()
+                            } else {
+                                log.w { "Race condition restoring hidden accounts from last inbox state" }
+                                it
+                            }
                         }
                     }
-                }
-                if (lastInboxState.spaceSelection.isNotEmpty()) {
-                    _spaceSelection.update {
-                        if (it.isEmpty()) {
-                            lastInboxState.spaceSelection.toPersistentList()
-                        } else {
-                            log.w { "Race condition restoring space selection from last inbox state" }
-                            it
+                    if (lastInboxState.spaceSelection.isNotEmpty()) {
+                        _spaceSelection.update {
+                            if (it.isEmpty()) {
+                                lastInboxState.spaceSelection.toPersistentList()
+                            } else {
+                                log.w { "Race condition restoring space selection from last inbox state" }
+                                it
+                            }
                         }
                     }
                 }
@@ -806,7 +823,7 @@ class InboxViewModel(
         val share = IncomingShare.consume() ?: return
         val draftKey = DraftKey(sessionId, roomId, null)
         GlobalActionsScope.launch(Dispatchers.IO) {
-            applyShare(context, draftKey, share, scPreferencesStore)
+            applyShare(context, draftKey, share)
         }
     }
 
