@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
@@ -31,7 +32,10 @@ import chat.schildi.resources.toStringHolder
 import chat.schildi.theme.LocalMessageStyle
 import chat.schildi.theme.scExposures
 import com.beeper.android.messageformat.DefaultMatrixBodyStyledFormatter
+import com.beeper.android.messageformat.DetailsAttributes
 import com.beeper.android.messageformat.DrawPosition
+import com.beeper.android.messageformat.HeadingAttributes
+import com.beeper.android.messageformat.InlineImageInfo
 import com.beeper.android.messageformat.ListItemAttributes
 import com.beeper.android.messageformat.MENTION_ROOM
 import com.beeper.android.messageformat.MatrixBodyDrawStyle
@@ -40,6 +44,7 @@ import com.beeper.android.messageformat.MatrixBodyStyledFormatter
 import com.beeper.android.messageformat.MatrixHtmlParser
 import com.beeper.android.messageformat.MatrixToLink
 import com.beeper.android.messageformat.SpanAttributes
+import com.beeper.android.messageformat.markdown.MarkdownFeature
 import io.element.android.libraries.matrix.api.MatrixClient
 import io.element.android.libraries.matrix.api.core.EventId
 import io.element.android.libraries.matrix.api.core.RoomId
@@ -80,8 +85,9 @@ object MessageFormatDefaults {
         },
         stripPerMessageProfileFallback = true,
     )
+    val composerParseStyle = MatrixBodyPreFormatStyle()
     val plaintextFormatter = object : MatrixBodyStyledFormatter() {
-        override fun formatHeading(tag: String, context: FormatContext) = listOf(ParagraphStyle())
+        override fun formatHeading(attributes: HeadingAttributes, context: FormatContext) = listOf(ParagraphStyle())
         override fun formatSpan(attributes: SpanAttributes, context: FormatContext) = null
         override fun formatInlineCode(context: FormatContext) = null
         override fun formatCodeBlock(context: FormatContext) = null
@@ -95,8 +101,8 @@ object MessageFormatDefaults {
         override fun formatOrderedListItem(attributes: ListItemAttributes, context: FormatContext) = listOf(ParagraphStyle())
         override fun formatTable(depth: Int, context: FormatContext) = listOf(ParagraphStyle())
         override fun tableIndention(depth: Int) = 0.sp
-        override fun formatDetailsSummary(revealId: Int, context: FormatContext) = listOf(ParagraphStyle())
-        override fun formatDetailsContent(revealId: Int, context: FormatContext) = listOf(ParagraphStyle())
+        override fun formatDetailsSummary(attributes: DetailsAttributes, context: FormatContext) = listOf(ParagraphStyle())
+        override fun formatDetailsContent(attributes: DetailsAttributes, context: FormatContext) = listOf(ParagraphStyle())
     }
 }
 
@@ -106,13 +112,24 @@ val LocalMatrixBodyFormatter = compositionLocalOf<MatrixBodyStyledFormatter> {
 val LocalMatrixBodyDrawStyle = compositionLocalOf { MatrixBodyDrawStyle() }
 
 @Composable
-fun matrixBodyFormatter(): MatrixBodyStyledFormatter {
+fun matrixBodyFormatter(forComposer: Boolean = false): MatrixBodyStyledFormatter {
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val textStyle = LocalMessageStyle.current.textStyle
+    val textColor = MaterialTheme.colorScheme.onSurface
+    val syntaxColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val accentColor = MaterialTheme.scExposures.accentColor
     val linkColor = MaterialTheme.scExposures.linkColor
-    val mentionColor = MaterialTheme.scExposures.mentionFg
-    val mentionHighlightColor = MaterialTheme.scExposures.mentionFgHighlight
+    val mentionColor = if (forComposer) {
+        MaterialTheme.scExposures.accentColor
+    } else {
+        MaterialTheme.scExposures.mentionFg
+    }
+    val mentionHighlightColor = if (forComposer) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.scExposures.mentionFgHighlight
+    }
     val sessionId = LocalSessionId.current
     val roomId = LocalRoomContextSuggestionsProvider.current?.roomId
     val keyHandler = LocalKeyboardActionHandler.current
@@ -123,6 +140,9 @@ fun matrixBodyFormatter(): MatrixBodyStyledFormatter {
         density,
         textMeasurer,
         textStyle,
+        textColor,
+        syntaxColor,
+        accentColor,
         linkColor,
         mentionColor,
         mentionHighlightColor,
@@ -131,6 +151,7 @@ fun matrixBodyFormatter(): MatrixBodyStyledFormatter {
         keyHandler,
         destinationStateHolder,
         actionContext,
+        forComposer,
     ) {
         val urlStyle = TextLinkStyles(SpanStyle(color = linkColor))
         object : DefaultMatrixBodyStyledFormatter(
@@ -144,8 +165,8 @@ fun matrixBodyFormatter(): MatrixBodyStyledFormatter {
             override fun formatUserMention(
                 mention: MatrixToLink.UserMention,
                 context: FormatContext,
-            ) = listOf(
-                LinkAnnotation.Clickable("user_mention_click", TextLinkStyles()) {
+            ) = listOfNotNull(
+                if (forComposer) null else LinkAnnotation.Clickable("user_mention_click", TextLinkStyles()) {
                     if (interceptLinkClicks(context)) {
                         return@Clickable
                     }
@@ -155,13 +176,22 @@ fun matrixBodyFormatter(): MatrixBodyStyledFormatter {
                 if (mention.isAutoLink) {
                     SpanStyle(color = linkColor)
                 } else if (sessionId?.value == mention.userId) {
-                    SpanStyle(color = mentionHighlightColor, fontWeight = FontWeight.Bold)
+                    SpanStyle(
+                        color = mentionHighlightColor,
+                        fontWeight = if (forComposer) null else FontWeight.Bold,
+                    )
                 } else {
-                    SpanStyle(color = mentionColor, fontWeight = FontWeight.Bold)
+                    SpanStyle(
+                        color = mentionColor,
+                        fontWeight = if (forComposer) null else FontWeight.Bold,
+                    )
                 }
             )
             override fun formatRoomMention(context: FormatContext) = listOf(
-                SpanStyle(color = mentionHighlightColor, fontWeight = FontWeight.Bold)
+                SpanStyle(
+                    color = mentionHighlightColor,
+                    fontWeight = if (forComposer) null else FontWeight.Bold,
+                )
             )
 
             override fun formatRoomLink(
@@ -217,6 +247,24 @@ fun matrixBodyFormatter(): MatrixBodyStyledFormatter {
                     }
                 }
             )
+
+            override fun formatSyntaxMarker(feature: MarkdownFeature, context: FormatContext) = listOf(
+                SpanStyle(color = syntaxColor)
+            )
+
+            override fun formatSpan(attributes: SpanAttributes, context: FormatContext) =
+                if (forComposer && attributes.isSpoiler) {
+                    listOf(SpanStyle(background = textColor.copy(alpha = 0.24f)))
+                } else {
+                    super.formatSpan(attributes, context)
+                }
+
+            override fun formatInlineImageText(image: InlineImageInfo, context: FormatContext) =
+                if (forComposer) {
+                    listOf(SpanStyle(color = accentColor))
+                } else {
+                    super.formatInlineImageText(image, context)
+                }
         }
     }
 }
@@ -287,7 +335,7 @@ fun MatrixToLink.UserMention.toDestination(sessionId: SessionId, roomId: RoomId?
 )
 
 @Composable
-fun matrixBodyDrawStyle(): MatrixBodyDrawStyle {
+fun matrixBodyDrawStyle(forComposer: Boolean = false): MatrixBodyDrawStyle {
     val mentionColor = MaterialTheme.scExposures.mentionBg
     val mentionHighlightColor = MaterialTheme.scExposures.mentionBgHighlight
     val onSurface = MaterialTheme.colorScheme.onSurface
@@ -298,10 +346,14 @@ fun matrixBodyDrawStyle(): MatrixBodyDrawStyle {
         mentionHighlightColor,
         onSurfaceVariant,
         sessionId,
+        forComposer,
     ) {
         MatrixBodyDrawStyle(
             defaultForegroundColor = onSurface,
             drawBehindRoomMention = { position ->
+                if (forComposer) {
+                    return@MatrixBodyDrawStyle
+                }
                 drawInlineRoundRect(
                     position = position,
                     color = mentionHighlightColor,
@@ -310,7 +362,7 @@ fun matrixBodyDrawStyle(): MatrixBodyDrawStyle {
                 )
             },
             drawBehindUserMention = { mention, position ->
-                if (mention.isAutoLink) {
+                if (mention.isAutoLink || forComposer) {
                     return@MatrixBodyDrawStyle
                 }
                 val color = if (sessionId?.value == mention.userId) {
