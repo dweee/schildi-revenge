@@ -1,0 +1,17 @@
+{
+  "aarch64-darwin": {
+    "index": "/nix/store/hwfqzp33ngka6jmd8fr23pdswplfrpdq-schildi-recovery-index",
+    "root": "/nix/store/478nn0kpw73b6hyqgzbcx0afqczklvyq-schildi-revenge-26.10.26",
+    "witness": "/nix/store/i2zvbfjsqvan3xla3kdk13a1p5a2cw22-schildi-recovery-witness"
+  },
+  "aarch64-linux": {
+    "index": "/nix/store/fg8f4ywaj2cfxi1l5b3gwkw1lq5d6y6i-schildi-recovery-index",
+    "root": "/nix/store/pp0bhlg25f1c464akz7haq6k4afzdcgw-schildi-revenge-26.10.26",
+    "witness": "/nix/store/hsyxazif2ya5a8inly749kpkbp7acinw-schildi-recovery-witness"
+  },
+  "x86_64-linux": {
+    "index": "/nix/store/bxwa0l90dmmi2s9kr9a6q7whby23i7j8-schildi-recovery-index",
+    "root": "/nix/store/1vs0y76c5wmncj772p7mvl2dlrjj0n5v-schildi-revenge-26.10.26",
+    "witness": "/nix/store/3h7s8m7pxr1j1kszhbzrypxzs5qjv2q0-schildi-recovery-witness"
+  }
+}
