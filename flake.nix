@@ -1,7 +1,7 @@
 {
   description = "schildi-revenge fork with standalone Nix packaging";
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/2786a2a72088ecf32aea5b3ec52099e6a7cff78f";
+    nixpkgs.url = "github:nixos/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c";
     self.submodules = true;
   };
   outputs = { self, nixpkgs, ... }:
